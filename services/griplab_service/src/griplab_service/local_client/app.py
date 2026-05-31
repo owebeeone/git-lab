@@ -68,12 +68,14 @@ from griplab_service.protocol import (
     envelope_to_json,
 )
 from griplab_service.restart import schedule_process_restart
+from griplab_service.settings_store import SettingsStore
 from griplab_service.ssh_bootstrap import EphemeralBootstrapManager, probe_peer
 
 CONFIG_KEY = web.AppKey("config", ServiceConfig)
 SESSIONS_KEY = web.AppKey("sessions", Any)
 BOOTSTRAPS_KEY = web.AppKey("bootstraps", Any)
 CHAT_KEY = web.AppKey("chat", Any)
+SETTINGS_KEY = web.AppKey("settings", SettingsStore)
 TREE_WATCH_KEY = web.AppKey("tree_watch", TreeWatchRegistry)
 FILE_WATCH_KEY = web.AppKey("file_watch", Any)
 WORKSPACE_STATUS_CACHE_KEY = web.AppKey("workspace_status_cache", Any)
@@ -165,6 +167,7 @@ def create_app(config: ServiceConfig) -> web.Application:
     app[SESSIONS_KEY] = SessionManager(config)
     app[BOOTSTRAPS_KEY] = EphemeralBootstrapManager()
     app[CHAT_KEY] = ChatStore(chat_store_root(config.path, config.workspace.root))
+    app[SETTINGS_KEY] = SettingsStore(config)
     app[TREE_WATCH_KEY] = TreeWatchRegistry(config.workspace.root, asyncio.get_running_loop())
     app[FILE_WATCH_KEY] = FileWatchRegistry(asyncio.get_running_loop())
     app[WORKSPACE_STATUS_CACHE_KEY] = PayloadCache()
@@ -175,6 +178,10 @@ def create_app(config: ServiceConfig) -> web.Application:
     app.router.add_get("/workspace/status", handle_workspace_status)
     app.router.add_get("/deps", handle_deps)
     app.router.add_get("/ws", handle_ws)
+    app.router.add_get("/griplab-runtime.json", handle_runtime_config)
+    if config.ui.dist is not None:
+        app.router.add_get("/", handle_app_index)
+        app.router.add_get("/{path:.*}", handle_app_static)
     return app
 
 
@@ -204,6 +211,46 @@ async def handle_deps(request: web.Request) -> web.Response:
     return web.json_response(deps_payload(config))
 
 
+async def handle_runtime_config(request: web.Request) -> web.Response:
+    config = request.app[CONFIG_KEY]
+    return web.json_response(
+        client_runtime_config(config, request, request.app[SETTINGS_KEY]),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def handle_app_index(request: web.Request) -> web.Response:
+    config = request.app[CONFIG_KEY]
+    index = app_dist_index(config)
+    if index is None:
+        raise web.HTTPNotFound(text="grip-lab app bundle is not configured")
+    try:
+        html = index.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise web.HTTPNotFound(text=f"grip-lab app bundle is not available: {exc}") from exc
+    runtime_json = json.dumps(
+        client_runtime_config(config, request, request.app[SETTINGS_KEY]),
+        sort_keys=True,
+    ).replace("<", "\\u003c")
+    script = f"<script>window.__GRIPLAB_RUNTIME__ = {runtime_json};</script>"
+    if "</head>" in html:
+        html = html.replace("</head>", f"{script}</head>", 1)
+    else:
+        html = script + html
+    return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+async def handle_app_static(request: web.Request) -> web.StreamResponse:
+    config = request.app[CONFIG_KEY]
+    requested = str(request.match_info.get("path", ""))
+    if not requested or requested == "index.html":
+        return await handle_app_index(request)
+    target = safe_app_dist_path(config, requested)
+    if target is not None and target.is_file():
+        return web.FileResponse(target)
+    return await handle_app_index(request)
+
+
 async def handle_ws(request: web.Request) -> web.WebSocketResponse:
     config = request.app[CONFIG_KEY]
     ws = web.WebSocketResponse()
@@ -213,6 +260,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
         request.app[SESSIONS_KEY],
         request.app[BOOTSTRAPS_KEY],
         request.app[CHAT_KEY],
+        request.app[SETTINGS_KEY],
         request.app[TREE_WATCH_KEY],
         request.app[FILE_WATCH_KEY],
         request.app[WORKSPACE_STATUS_CACHE_KEY],
@@ -237,6 +285,90 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
         await connection.close()
 
     return ws
+
+
+def client_runtime_config(config: ServiceConfig, request: web.Request, settings: SettingsStore) -> dict[str, object]:
+    return {
+        "dataMode": "service",
+        "serviceUrl": browser_service_url(config, request),
+        "hubRoute": bool(config.hub.url),
+        "hubPresence": bool(config.hub.url),
+        "selfPeerId": config.self_peer_id,
+        **settings.payload(),
+    }
+
+
+def browser_service_url(config: ServiceConfig, request: web.Request) -> str:
+    if config.ui.forwarded_service_url:
+        if not browser_request_uses_service_origin(request, config.listen.port):
+            return config.ui.forwarded_service_url
+    return config.hub.url or same_origin_ws_url(request)
+
+
+def browser_request_uses_service_origin(request: web.Request, configured_port: int) -> bool:
+    host_port = request_host_port(request)
+    if host_port is None:
+        return False
+    socket_port = request_socket_port(request)
+    if socket_port is not None:
+        return host_port == socket_port
+    return configured_port > 0 and host_port == configured_port
+
+
+def request_socket_port(request: web.Request) -> int | None:
+    transport = request.transport
+    if transport is None:
+        return None
+    sockname = transport.get_extra_info("sockname")
+    if isinstance(sockname, tuple) and len(sockname) >= 2:
+        try:
+            return int(sockname[1])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def request_host_port(request: web.Request) -> int | None:
+    host = request.headers.get("Host", request.host)
+    if host.startswith("["):
+        end = host.find("]")
+        if end >= 0 and host[end + 1:].startswith(":"):
+            return parse_port(host[end + 2:])
+        return None
+    if ":" not in host:
+        return None
+    return parse_port(host.rsplit(":", 1)[1])
+
+
+def parse_port(value: str) -> int | None:
+    try:
+        port = int(value)
+    except ValueError:
+        return None
+    return port if 0 < port <= 65535 else None
+
+
+def same_origin_ws_url(request: web.Request) -> str:
+    scheme = "wss" if request.scheme == "https" else "ws"
+    return f"{scheme}://{request.host}/ws"
+
+
+def app_dist_index(config: ServiceConfig) -> Path | None:
+    if config.ui.dist is None:
+        return None
+    return config.ui.dist / "index.html"
+
+
+def safe_app_dist_path(config: ServiceConfig, requested: str) -> Path | None:
+    if config.ui.dist is None:
+        return None
+    root = config.ui.dist.resolve()
+    target = (root / requested.lstrip("/")).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None
+    return target
 
 
 async def handle_protocol_message(
@@ -273,6 +405,20 @@ async def handle_protocol_message(
             message_id=envelope.message_id,
             method=envelope.method,
             payload={"cleared": True},
+        ))
+        return
+    if envelope.method == "settings.get":
+        await connection.send(ProtocolEnvelope.response(
+            message_id=envelope.message_id,
+            method=envelope.method,
+            payload=connection.settings.payload(),
+        ))
+        return
+    if envelope.method == "settings.update":
+        await connection.send(ProtocolEnvelope.response(
+            message_id=envelope.message_id,
+            method=envelope.method,
+            payload=connection.settings.update(envelope.payload),
         ))
         return
     if envelope.method == "admin.restart":
@@ -617,6 +763,7 @@ class LocalClientConnection:
         session_manager: "SessionManager",
         bootstraps: EphemeralBootstrapManager,
         chat_store: ChatStore,
+        settings: SettingsStore,
         tree_watches: TreeWatchRegistry,
         file_watches: "FileWatchRegistry",
         workspace_status_cache: PayloadCache,
@@ -627,6 +774,7 @@ class LocalClientConnection:
         self.session_manager = session_manager
         self.bootstraps = bootstraps
         self.chat_store = chat_store
+        self.settings = settings
         self.tree_watches = tree_watches
         self.file_watches = file_watches
         self.workspace_status_cache = workspace_status_cache
@@ -1440,6 +1588,7 @@ class CommandSessionState:
     targets: list[RepoRunState]
     interactive: bool = False
     hidden: bool = False
+    name: str | None = None
 
 
 @dataclass
@@ -1553,6 +1702,7 @@ class SessionManager:
         argv = parse_argv(payload)
         repos = parse_repo_paths(payload)
         peer_id = str(payload.get("peerId", self.config.self_peer_id))
+        name = optional_session_name(payload.get("name"))
         self._index += 1
         session_id = f"sess-{int(time.time() * 1000)}-{self._index:04d}"
         session = CommandSessionState(
@@ -1564,6 +1714,7 @@ class SessionManager:
                 RepoRunState(target_id=f"t{index:06d}", repo_path=repo, exit_code=None)
                 for index, repo in enumerate(repos, start=1)
             ],
+            name=name,
         )
         self.sessions.insert(0, session)
         self._persist_session(session)
@@ -1579,6 +1730,7 @@ class SessionManager:
         if Path(repo_path).is_absolute() or ".." in Path(repo_path).parts:
             raise ValueError("repoPath must stay within the workspace")
         peer_id = str(payload.get("peerId", self.config.self_peer_id))
+        name = optional_session_name(payload.get("name"))
         cols = int(payload.get("cols", 120))
         rows = int(payload.get("rows", 30))
         self._index += 1
@@ -1591,6 +1743,7 @@ class SessionManager:
             started_at=int(time.time() * 1000),
             targets=[target],
             interactive=True,
+            name=name,
         )
         if os.name == "nt":
             return await self._open_windows_terminal(session, target, session_id, argv, repo_path, rows, cols)
@@ -2082,7 +2235,7 @@ def parse_terminal_argv(payload: dict[str, Any]) -> list[str]:
 
 
 def session_to_json(session: CommandSessionState) -> dict[str, object]:
-    return {
+    result: dict[str, object] = {
         "id": session.id,
         "peerId": session.peer_id,
         "argv": session.argv,
@@ -2102,10 +2255,13 @@ def session_to_json(session: CommandSessionState) -> dict[str, object]:
             for target in session.targets
         ],
     }
+    if session.name:
+        result["name"] = session.name
+    return result
 
 
 def session_to_metadata_json(session: CommandSessionState) -> dict[str, object]:
-    return {
+    result: dict[str, object] = {
         "id": session.id,
         "peerId": session.peer_id,
         "argv": session.argv,
@@ -2124,6 +2280,9 @@ def session_to_metadata_json(session: CommandSessionState) -> dict[str, object]:
             for target in session.targets
         ],
     }
+    if session.name:
+        result["name"] = session.name
+    return result
 
 
 def session_status(session: CommandSessionState) -> str:
@@ -2178,6 +2337,7 @@ def session_from_metadata(value: dict[str, Any], session_dir: Path) -> CommandSe
         targets=targets,
         interactive=bool(value.get("interactive", False)),
         hidden=bool(value.get("hidden", False)),
+        name=optional_session_name(value.get("name")),
     )
     if session.interactive:
         for target in session.targets:
@@ -2197,6 +2357,13 @@ def atomic_write_json(path: Path, value: dict[str, object]) -> None:
 
 def safe_store_name(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", value) or "_"
+
+
+def optional_session_name(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 def is_closing_transport_error(exc: RuntimeError) -> bool:

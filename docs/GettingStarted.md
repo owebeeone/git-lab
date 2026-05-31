@@ -63,7 +63,7 @@ Useful startup variants:
 # Run TypeScript/Vite build first, then start service dev mode.
 python scripts/start_griplab.py --build
 
-# Build and serve the production Vite bundle.
+# Build the app and serve it from the Python `griplab client` process.
 python scripts/start_griplab.py --prod
 
 # Start local service and UI plus the hub.
@@ -82,10 +82,9 @@ python scripts/start_griplab.py --hub-only
 ```
 
 Current state: `griplab hub` accepts `peer.hello`, presence subscriptions,
-chat, routed requests, routed subscriptions, and synthetic diff streams. The
-local `griplab client` CLI does not yet auto-register itself with the hub as a
-peer, so full multi-peer hub mode still needs the peer connector flow or manual
-protocol test clients.
+chat, routed requests, routed subscriptions, and synthetic diff streams. A
+`griplab client` with a `hub.url` auto-registers with the hub and can also serve
+the built browser app from its own HTTP port.
 
 ## Add A Collaborator Record
 
@@ -244,8 +243,15 @@ GRIPLAB_TRACE=1 GRIPLAB_TRACE_FILE=scratch/remote-file-open.jsonl python scripts
 
 - If the service fails to import `filedelta`, `diffstream`, or
   `griplab_service`, use the `uv run --with-editable ...` command shown above.
-- If Vite chooses a different port, use the URL printed by `npm run dev`.
-- If service mode appears disconnected, confirm `VITE_GL_SERVICE_URL` points at
-  the service you actually started.
+- In dev mode, if Vite chooses a different port, use the URL printed by
+  `npm run dev`.
+- In production mode, use the `uiUrl` printed by `scripts/start_griplab.py`;
+  the app is served by the Python client and reads its websocket URL from
+  server-injected runtime config.
+- The launcher records the current hub/client process IDs in the active config
+  root as `runtime.json`. A later launch first terminates that recorded runtime
+  and reuses the configured ports. If a requested port is occupied by a
+  different process, the launcher chooses the next available port and rewrites
+  the generated client/hub config before starting.
 - If hub route mode reports peers offline, that is expected until a peer has
   connected to the hub websocket and sent `peer.hello`.

@@ -6,6 +6,7 @@ import {
   type ServiceStreamEvent,
 } from './protocol.ts';
 import { WebSocketServiceTransport, type ServiceTransport } from './transport.ts';
+import { runtimeConfig } from '../runtimeConfig.ts';
 
 export interface ServiceClientOptions {
   url: string;
@@ -320,6 +321,14 @@ function websocketUrlToHttpUrl(value: string): string {
 }
 
 const viteEnv = (import.meta as ImportMeta & { env?: { VITE_GL_SERVICE_URL?: string } }).env;
-const serviceUrl = viteEnv?.VITE_GL_SERVICE_URL ?? 'ws://127.0.0.1:3141/ws';
+const serviceUrl = runtimeConfig.serviceUrl ?? viteEnv?.VITE_GL_SERVICE_URL ?? defaultServiceWsUrl();
 
 export const defaultServiceClient = new ServiceClient({ url: serviceUrl });
+
+function defaultServiceWsUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.host) {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${protocol}//${window.location.host}/ws`;
+  }
+  return 'ws://127.0.0.1:3141/ws';
+}

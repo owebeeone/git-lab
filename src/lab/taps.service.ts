@@ -7,6 +7,7 @@ import { createServiceFileContentTap } from './serviceTaps/fileContentTap';
 import { createServicePeersTap } from './serviceTaps/peersTap';
 import { createServiceSessionOutputTap } from './serviceTaps/sessionOutputTap';
 import { createServiceSessionsTap } from './serviceTaps/sessionsTap';
+import { createServiceSettingsTap } from './serviceTaps/settingsTap';
 import { createServiceTreeTap } from './serviceTaps/treeTap';
 import { createServiceWorkspaceStatusTap } from './serviceTaps/workspaceStatusTap';
 import { createServiceStateTap } from './serviceStateTap';
@@ -19,6 +20,7 @@ function registerServicePlaceholderTaps() {
 export function registerLabServiceTaps() {
   registerLabUiTaps({ registerPeersAtom: false });
   grok.registerTap(createServiceStateTap());
+  grok.registerTap(createServiceSettingsTap());
   grok.registerTap(createServiceWorkspaceStatusTap());
   grok.registerTap(createServiceDepsGraphTap());
   grok.registerTap(createServiceTreeTap());

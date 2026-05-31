@@ -161,11 +161,11 @@ Do not add these until the request/response health dialog proves insufficient.
 
 ## Remote Layout
 
-Default remote paths are relative to the collaborator user home:
+Default remote paths are relative to the collaborator workspace `location`:
 
-- `~/.griplab/client.json`
-- `~/.griplab/client/` for copied client payload
-- `~/.griplab/logs/` for remote client output
+- `<location>/.griplab/client.json`
+- `<location>/.griplab/client_payload/` for copied service and UI payload
+- `<location>/.griplab/logs/` for remote client output
 - secure temporary directory for unpacking before atomic replacement
 
 The hub should not require the collaborator workspace to be inside the griplab
@@ -244,6 +244,16 @@ The remote `client.json` points its hub connection at the `-R` loopback forward,
 not at a public hub address. The hub stores the `-L` endpoint in local tunnel
 state for routing.
 
+The remote `client.json` also points `ui.dist` at the copied browser bundle
+inside `client_payload/dist`. When a browser opens the collaborator client's
+HTTP port, the served app receives runtime config with `selfPeerId` set to that
+collaborator. If the browser is on the collaborator machine, `serviceUrl` points
+to the remote `-R` hub websocket. If the browser is on the hub machine and
+reaches the collaborator app through the hub-local `-L` port, `serviceUrl`
+points to the hub-local websocket instead. Chat messages from either app entry
+point therefore appear as coming from the collaborator, not from the hub
+operator.
+
 Example shape:
 
 ```json
@@ -255,6 +265,11 @@ Example shape:
   "listen": {
     "host": "127.0.0.1",
     "port": "<remote-client-port>"
+  },
+  "ui": {
+    "dist": "<location>/.griplab/client_payload/dist",
+    "forwardedServiceUrl": "ws://127.0.0.1:<hub-port>/ws",
+    "localForwardPort": "<hub-local-forward-port>"
   }
 }
 ```
@@ -276,9 +291,9 @@ Rules:
 - The remote griplab client listens on remote loopback. V1 default remote client
   service port is `3141` unless the generated `client.json` assigns a different
   value.
-- The hub writes selected tunnel metadata into `~/.griplab/forward.json` and
+- The hub writes selected tunnel metadata into `<location>/.griplab/forward.json` and
   writes the remote `-R` hub URL plus remote client listen port into
-  `~/.griplab/client.json` before starting the client.
+  `<location>/.griplab/client.json` before starting the client.
 - The SSH command shape is equivalent to
   `ssh -N -R 127.0.0.1:<remoteHubPort>:127.0.0.1:<hubWsPort> -L 127.0.0.1:<localPeerPort>:127.0.0.1:<remoteClientPort> <sshAddress>`.
 - No public hub listener is required for collaborator bootstrap v1.
@@ -412,21 +427,21 @@ For each configured collaborator:
 6. If Python, uv, git, node, or npm is missing, stop and expose diagnostics
    through `peer.health.get`.
 7. From this point, all remote setup/finalize/start commands are Python-driven.
-8. Create remote `~/.griplab` with private permissions.
+8. Create remote `<location>/.griplab` with private permissions.
 9. Copy the current griplab client payload every time using `scp`. Use a
    temporary target and Python finalization for replacement where the platform
    allows it.
 10. Establish or reserve the SSH tunnel pair:
    - remote `-R` from collaborator loopback to hub websocket listener
    - local `-L` from hub loopback to collaborator client service listener
-11. Write `~/.griplab/client.json` with:
+11. Write `<location>/.griplab/client.json` with:
    - `selfPeerId` from the collaborator record
    - mode `client`
    - workspace root from collaborator `location`
    - hub URL pointing at the remote `-R` loopback forwarded port
    - remote client listen host/port for the `-L` target
    - any required registration token
-   - SSH forward metadata from `~/.griplab/forward.json`
+   - SSH forward metadata from `<location>/.griplab/forward.json`
 12. Start or restart the remote griplab client as an ephemeral process using the
     Python entrypoint from the copied payload.
 13. Mark presence `starting` while waiting for `peer.hello`/registration.
@@ -490,12 +505,12 @@ Deliverables:
 - Hub bootstrap worker skeleton.
 - SSH reachability check.
 - shell fingerprint and shell-specific diagnostic script.
-- Remote `~/.griplab` creation.
+- Remote `<location>/.griplab` creation.
 - SSH tunnel setup with both:
   - remote `-R` from collaborator loopback back to the hub websocket listener
   - local `-L` from hub loopback to the remote client service listener
 - remote and local port allocation from configured safe ranges.
-- remote `~/.griplab/forward.json` writer.
+- remote `<location>/.griplab/forward.json` writer.
 - Client payload selection by OS/architecture and copy via `scp` on every
   bootstrap.
 - Remote `client.json` writer.
@@ -552,7 +567,7 @@ Rules:
 - Health diagnostics should include the missing tool name, detected shell/OS,
   and a concise install hint where practical.
 - The remote process is ephemeral. Do not create launchd/systemd units in v1.
-- Capture remote stdout/stderr into `~/.griplab/logs/` or a hub-readable log tail
+- Capture remote stdout/stderr into `<location>/.griplab/logs/` or a hub-readable log tail
   path used by `peer.health.get`.
 - The remote start command uses the forwarded loopback hub websocket URL written
   in `client.json`.

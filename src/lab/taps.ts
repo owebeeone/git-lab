@@ -4,6 +4,9 @@ import {
   CURRENT_VIEW, CURRENT_VIEW_TAP,
   THEME, THEME_TAP,
   UI_SCALE, UI_SCALE_TAP,
+  FILE_IGNORE_ENABLED, FILE_IGNORE_ENABLED_TAP,
+  FILE_IGNORE_PATTERNS, FILE_IGNORE_PATTERNS_TAP,
+  FILE_IGNORE_TEXT, FILE_IGNORE_TEXT_TAP,
   WORKSPACE_LAYOUT, WORKSPACE_LAYOUT_TAP,
   WORKSPACE_MENU, WORKSPACE_MENU_TAP,
   PEERS, PEERS_TAP,
@@ -15,6 +18,8 @@ import {
   FOCUS_LINE, FOCUS_LINE_TAP,
   DIFF_LEFT, DIFF_LEFT_TAP,
   DIFF_RIGHT, DIFF_RIGHT_TAP,
+  DIFF_FILE_PICKER_OPEN, DIFF_FILE_PICKER_OPEN_TAP,
+  DIFF_FILE_PICKER_COLLAPSED, DIFF_FILE_PICKER_COLLAPSED_TAP,
   CHAT_MESSAGES, CHAT_MESSAGES_TAP,
   CHAT_DRAFT, CHAT_DRAFT_TAP,
   CHAT_PENDING, CHAT_PENDING_TAP,
@@ -52,6 +57,9 @@ import { registerFileContentTap } from './fileContentTap';
 import { registerSessionOutputTap } from './sessionOutputTap';
 import { createMockDiffContentTap } from './serviceTaps/mockDiffContentTap';
 import { dependencyEdges, REPO_STATUS_BY_PEER, WORKSPACE_FILES } from './fakeData';
+import { LAB_SELF_PEER_ID } from './dataMode';
+import { runtimeConfig } from './runtimeConfig';
+import { ignoreText, normalizePatterns } from './ignoreFilter';
 import type { RepoStatus } from './types';
 
 type LabUiTapOptions = {
@@ -66,19 +74,25 @@ export function registerLabUiTaps(options: LabUiTapOptions = {}) {
   grok.registerTap(createAtomValueTap(CURRENT_VIEW, { initial: CURRENT_VIEW.defaultValue!, handleGrip: CURRENT_VIEW_TAP }));
   grok.registerTap(createAtomValueTap(THEME, { initial: THEME.defaultValue!, handleGrip: THEME_TAP }));
   grok.registerTap(createAtomValueTap(UI_SCALE, { initial: UI_SCALE.defaultValue!, handleGrip: UI_SCALE_TAP }));
+  const initialIgnorePatterns = normalizePatterns(runtimeConfig.fileIgnore?.patterns ?? FILE_IGNORE_PATTERNS.defaultValue!);
+  grok.registerTap(createAtomValueTap(FILE_IGNORE_ENABLED, { initial: runtimeConfig.fileIgnore?.enabled ?? FILE_IGNORE_ENABLED.defaultValue!, handleGrip: FILE_IGNORE_ENABLED_TAP }));
+  grok.registerTap(createAtomValueTap(FILE_IGNORE_PATTERNS, { initial: initialIgnorePatterns, handleGrip: FILE_IGNORE_PATTERNS_TAP }));
+  grok.registerTap(createAtomValueTap(FILE_IGNORE_TEXT, { initial: ignoreText(initialIgnorePatterns), handleGrip: FILE_IGNORE_TEXT_TAP }));
   grok.registerTap(createAtomValueTap(WORKSPACE_LAYOUT, { initial: WORKSPACE_LAYOUT.defaultValue!, handleGrip: WORKSPACE_LAYOUT_TAP }));
   grok.registerTap(createAtomValueTap(WORKSPACE_MENU, { initial: WORKSPACE_MENU.defaultValue ?? null, handleGrip: WORKSPACE_MENU_TAP }));
   if (registerPeersAtom) {
     grok.registerTap(createAtomValueTap(PEERS, { initial: PEERS.defaultValue!, handleGrip: PEERS_TAP }));
   }
   grok.registerTap(createAtomValueTap(PEER_AVATARS, { initial: PEER_AVATARS.defaultValue!, handleGrip: PEER_AVATARS_TAP }));
-  grok.registerTap(createAtomValueTap(SELECTED_PEER_ID, { initial: SELECTED_PEER_ID.defaultValue!, handleGrip: SELECTED_PEER_ID_TAP }));
+  grok.registerTap(createAtomValueTap(SELECTED_PEER_ID, { initial: LAB_SELF_PEER_ID ?? SELECTED_PEER_ID.defaultValue!, handleGrip: SELECTED_PEER_ID_TAP }));
   grok.registerTap(createAtomValueTap(SELECTED_FILE, { initial: SELECTED_FILE.defaultValue ?? null, handleGrip: SELECTED_FILE_TAP }));
   grok.registerTap(createAtomValueTap(EDITOR_GROUPS, { initial: EDITOR_GROUPS.defaultValue!, handleGrip: EDITOR_GROUPS_TAP }));
   grok.registerTap(createAtomValueTap(ACTIVE_GROUP, { initial: ACTIVE_GROUP.defaultValue!, handleGrip: ACTIVE_GROUP_TAP }));
   grok.registerTap(createAtomValueTap(FOCUS_LINE, { initial: FOCUS_LINE.defaultValue ?? null, handleGrip: FOCUS_LINE_TAP }));
   grok.registerTap(createAtomValueTap(DIFF_LEFT, { initial: DIFF_LEFT.defaultValue!, handleGrip: DIFF_LEFT_TAP }));
   grok.registerTap(createAtomValueTap(DIFF_RIGHT, { initial: DIFF_RIGHT.defaultValue!, handleGrip: DIFF_RIGHT_TAP }));
+  grok.registerTap(createAtomValueTap(DIFF_FILE_PICKER_OPEN, { initial: DIFF_FILE_PICKER_OPEN.defaultValue!, handleGrip: DIFF_FILE_PICKER_OPEN_TAP }));
+  grok.registerTap(createAtomValueTap(DIFF_FILE_PICKER_COLLAPSED, { initial: DIFF_FILE_PICKER_COLLAPSED.defaultValue!, handleGrip: DIFF_FILE_PICKER_COLLAPSED_TAP }));
   grok.registerTap(createAtomValueTap(CHAT_MESSAGES, { initial: CHAT_MESSAGES.defaultValue!, handleGrip: CHAT_MESSAGES_TAP }));
   grok.registerTap(createAtomValueTap(CHAT_DRAFT, { initial: CHAT_DRAFT.defaultValue!, handleGrip: CHAT_DRAFT_TAP }));
   grok.registerTap(createAtomValueTap(CHAT_PENDING, { initial: CHAT_PENDING.defaultValue!, handleGrip: CHAT_PENDING_TAP }));

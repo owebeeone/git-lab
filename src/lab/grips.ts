@@ -8,6 +8,7 @@ import type {
   PeerHealthDialog, PeerAvatarOverrides,
 } from './types';
 import { INITIAL_PEERS, INITIAL_CHAT, SELF_ID, COMMAND_SESSIONS } from './fakeData';
+import { DEFAULT_FILE_IGNORE_PATTERNS } from './ignoreFilter';
 
 // Navigation
 export const CURRENT_VIEW = defineGrip<ViewId>('Lab.CurrentView', 'status');
@@ -18,6 +19,15 @@ export const THEME = defineGrip<ThemeId>('Lab.Theme', 'dark');
 export const THEME_TAP = defineGrip<AtomTapHandle<ThemeId>>('Lab.Theme.Tap');
 export const UI_SCALE = defineGrip<UiScaleId>('Lab.UiScale', 'standard');
 export const UI_SCALE_TAP = defineGrip<AtomTapHandle<UiScaleId>>('Lab.UiScale.Tap');
+
+// Client-side file visibility filters. The service stores the defaults in config
+// and the browser applies them so users can temporarily inspect hidden paths.
+export const FILE_IGNORE_ENABLED = defineGrip<boolean>('Lab.FileIgnore.Enabled', true);
+export const FILE_IGNORE_ENABLED_TAP = defineGrip<AtomTapHandle<boolean>>('Lab.FileIgnore.Enabled.Tap');
+export const FILE_IGNORE_PATTERNS = defineGrip<string[]>('Lab.FileIgnore.Patterns', DEFAULT_FILE_IGNORE_PATTERNS);
+export const FILE_IGNORE_PATTERNS_TAP = defineGrip<AtomTapHandle<string[]>>('Lab.FileIgnore.Patterns.Tap');
+export const FILE_IGNORE_TEXT = defineGrip<string>('Lab.FileIgnore.Text', DEFAULT_FILE_IGNORE_PATTERNS.join('\n'));
+export const FILE_IGNORE_TEXT_TAP = defineGrip<AtomTapHandle<string>>('Lab.FileIgnore.Text.Tap');
 
 // Workspace presentation: tiled cards vs. animated graph
 export const WORKSPACE_LAYOUT = defineGrip<'tiles' | 'graph'>('Lab.WorkspaceLayout', 'graph');
@@ -58,6 +68,10 @@ export const DIFF_RIGHT = defineGrip<DiffEndpoint>('Lab.DiffRight', { peerId: SE
 export const DIFF_RIGHT_TAP = defineGrip<AtomTapHandle<DiffEndpoint>>('Lab.DiffRight.Tap');
 export const DIFF_WINDOW = defineGrip<LineWindow>('Lab.DiffWindow', { lineStart: 0, lineEnd: 400 });
 export const DIFF_WINDOW_TAP = defineGrip<AtomTapHandle<LineWindow>>('Lab.DiffWindow.Tap');
+export const DIFF_FILE_PICKER_OPEN = defineGrip<boolean>('Lab.DiffFilePickerOpen', false);
+export const DIFF_FILE_PICKER_OPEN_TAP = defineGrip<AtomTapHandle<boolean>>('Lab.DiffFilePickerOpen.Tap');
+export const DIFF_FILE_PICKER_COLLAPSED = defineGrip<string[]>('Lab.DiffFilePickerCollapsed', []);
+export const DIFF_FILE_PICKER_COLLAPSED_TAP = defineGrip<AtomTapHandle<string[]>>('Lab.DiffFilePickerCollapsed.Tap');
 
 // Chat
 export const CHAT_MESSAGES = defineGrip<ChatMessage[]>('Lab.ChatMessages', INITIAL_CHAT);

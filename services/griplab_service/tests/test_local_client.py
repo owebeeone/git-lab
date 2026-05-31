@@ -3,13 +3,13 @@ import asyncio
 import base64
 import queue
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import subprocess
 
 from aiohttp import ClientSession, WSCloseCode
 
 from griplab_service.cli import main
-from griplab_service.config import load_config
+from griplab_service.config import DEFAULT_FILE_IGNORE_PATTERNS, load_config
 from griplab_service.local_client import LocalClientServer
 from griplab_service.local_client import app as local_app
 from griplab_service.local_client.app import FileWatchRegistry, SessionManager, command_line_for_platform, parse_terminal_argv
@@ -54,6 +54,23 @@ def test_load_config_resolves_workspace_relative_to_config(tmp_path: Path) -> No
     assert config.workspace.root == (tmp_path / "repo").resolve()
 
 
+def test_load_config_resolves_ui_dist_relative_to_config(tmp_path: Path) -> None:
+    path = write_config(tmp_path)
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["ui"] = {
+        "dist": "dist",
+        "localForwardPort": 44140,
+        "forwardedServiceUrl": "ws://127.0.0.1:3140/ws",
+    }
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+    config = load_config(path)
+
+    assert config.ui.dist == (tmp_path / "dist").resolve()
+    assert config.ui.local_forward_port == 44140
+    assert config.ui.forwarded_service_url == "ws://127.0.0.1:3140/ws"
+
+
 def test_local_client_health_and_probe(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path))
     server = LocalClientServer(config)
@@ -77,6 +94,74 @@ def test_local_client_health_and_probe(tmp_path: Path) -> None:
     assert "watchdog" in probe["capabilities"]
     assert status["repos"][0]["name"] == "repo"
     assert deps == {"repos": [""], "edges": [], "errors": {}}
+
+
+def test_local_client_serves_app_with_runtime_config(tmp_path: Path) -> None:
+    path = write_config(tmp_path)
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html><head></head><body>app</body></html>", encoding="utf-8")
+    (dist / "assets" / "app.js").write_text("console.log('app')\n", encoding="utf-8")
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["hub"] = {"url": "ws://127.0.0.1:43140/ws"}
+    value["ui"] = {
+        "dist": "dist",
+        "localForwardPort": 44140,
+        "forwardedServiceUrl": "ws://127.0.0.1:3140/ws",
+    }
+    path.write_text(json.dumps(value), encoding="utf-8")
+    config = load_config(path)
+    server = LocalClientServer(config)
+    server.start()
+    try:
+        with urlopen(f"{server.url}/", timeout=2) as response:
+            html = response.read().decode("utf-8")
+        with urlopen(f"{server.url}/griplab-runtime.json", timeout=2) as response:
+            runtime = json.loads(response.read().decode("utf-8"))
+        forwarded_request = Request(
+            f"{server.url}/griplab-runtime.json",
+            headers={"Host": "127.0.0.1:44140"},
+        )
+        with urlopen(forwarded_request, timeout=2) as response:
+            forwarded_runtime = json.loads(response.read().decode("utf-8"))
+        with urlopen(f"{server.url}/assets/app.js", timeout=2) as response:
+            asset = response.read().decode("utf-8")
+    finally:
+        server.stop()
+
+    assert "window.__GRIPLAB_RUNTIME__" in html
+    assert '"selfPeerId": "me"' in html
+    assert runtime == {
+        "dataMode": "service",
+        "fileIgnore": {
+            "enabled": True,
+            "patterns": list(DEFAULT_FILE_IGNORE_PATTERNS),
+        },
+        "hubPresence": True,
+        "hubRoute": True,
+        "selfPeerId": "me",
+        "serviceUrl": "ws://127.0.0.1:43140/ws",
+    }
+    assert forwarded_runtime["serviceUrl"] == "ws://127.0.0.1:3140/ws"
+    assert forwarded_runtime["selfPeerId"] == "me"
+    assert asset == "console.log('app')\n"
+
+
+def test_local_client_runtime_uses_hub_url_without_browser_forward(tmp_path: Path) -> None:
+    path = write_config(tmp_path)
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["hub"] = {"url": "ws://127.0.0.1:43140/ws"}
+    path.write_text(json.dumps(value), encoding="utf-8")
+    config = load_config(path)
+    server = LocalClientServer(config)
+    server.start()
+    try:
+        with urlopen(f"{server.url}/griplab-runtime.json", timeout=2) as response:
+            runtime = json.loads(response.read().decode("utf-8"))
+    finally:
+        server.stop()
+
+    assert runtime["serviceUrl"] == "ws://127.0.0.1:43140/ws"
 
 
 def test_local_client_websocket_protocol(tmp_path: Path) -> None:
@@ -172,6 +257,45 @@ def test_local_client_peer_presence_uses_config_peers(tmp_path: Path) -> None:
                     assert health["payload"]["health"]["status"] == "configured"
         finally:
             server.stop()
+
+    asyncio.run(run())
+
+
+def test_local_client_settings_get_and_update_persists_file_ignore(tmp_path: Path) -> None:
+    async def run() -> None:
+        config_path = write_config(tmp_path)
+        config = load_config(config_path)
+        server = LocalClientServer(config)
+        server.start()
+        try:
+            async with ClientSession() as session:
+                async with session.ws_connect(server.ws_url) as ws:
+                    await ws.send_json({
+                        "messageId": "m000001",
+                        "kind": "request",
+                        "method": "settings.get",
+                        "payload": {},
+                    })
+                    initial = await ws.receive_json(timeout=2)
+                    assert initial["payload"]["fileIgnore"]["enabled"] is True
+                    assert "__pycache__" in initial["payload"]["fileIgnore"]["patterns"]
+
+                    await ws.send_json({
+                        "messageId": "m000002",
+                        "kind": "request",
+                        "method": "settings.update",
+                        "payload": {"fileIgnore": {"enabled": False, "patterns": ["__pycache__", "tmp"]}},
+                    })
+                    updated = await ws.receive_json(timeout=2)
+                    assert updated["payload"]["fileIgnore"] == {
+                        "enabled": False,
+                        "patterns": ["__pycache__", "tmp"],
+                    }
+        finally:
+            server.stop()
+
+        stored = json.loads(config_path.read_text(encoding="utf-8"))
+        assert stored["fileIgnore"] == {"enabled": False, "patterns": ["__pycache__", "tmp"]}
 
     asyncio.run(run())
 

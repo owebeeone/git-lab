@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react';
-import { useGrip } from '@owebeeone/grip-react';
+import { GripTextarea, useGrip } from '@owebeeone/grip-react';
 import { Highlighted } from '../highlight';
 import {
   PEERS,
@@ -11,13 +11,15 @@ import {
   CURRENT_VIEW_TAP, SELECTED_FILE_TAP, SELECTED_PEER_ID_TAP,
   SELECTED_SESSION_TAP, SELECTED_TARGET_TAP,
   DIFF_LEFT_TAP, DIFF_RIGHT_TAP, FOCUS_LINE_TAP,
+  FILE_IGNORE_ENABLED, FILE_IGNORE_PATTERNS,
   WORKSPACE_REPOS, WORKSPACE_TREE, SESSIONS,
 } from '../grips';
-import { LAB_SERVICE_MODE } from '../dataMode';
+import { LAB_SELF_PEER_ID, LAB_SERVICE_MODE } from '../dataMode';
 import { postServiceChatMessage } from '../serviceClient/chat';
 import type { ChatLink, ChatMessage, CommandSession, RepoStatus, WorkspaceTreeEntry } from '../types';
 import { parseStateUrl } from '../stateUrl';
 import { useEditor } from '../useEditor';
+import { filterWorkspaceEntries } from '../ignoreFilter';
 import Avatar from './Avatar';
 
 const LINK_ICON: Record<string, string> = {
@@ -50,16 +52,20 @@ function MessageBody({ text }: { text: string }) {
 
 function usePalette(): ChatLink[] {
   const peers = useGrip(PEERS) ?? [];
-  const tree = (useGrip(WORKSPACE_TREE) ?? []) as WorkspaceTreeEntry[];
+  const rawTree = (useGrip(WORKSPACE_TREE) ?? []) as WorkspaceTreeEntry[];
   const repos = (useGrip(WORKSPACE_REPOS) ?? []) as RepoStatus[];
   const sessions = (useGrip(SESSIONS) ?? []) as CommandSession[];
+  const ignoreEnabled = useGrip(FILE_IGNORE_ENABLED) ?? true;
+  const ignorePatterns = useGrip(FILE_IGNORE_PATTERNS) ?? [];
+  const tree = filterWorkspaceEntries(rawTree, ignorePatterns, ignoreEnabled);
   const files: ChatLink[] = tree.filter((entry) => entry.kind === 'file').slice(0, 12).map((f) => ({
     kind: 'file', label: `${f.repoPath}/${f.path}`, target: `${f.repoPath}::${f.path}`,
   }));
   const repoLinks: ChatLink[] = repos.map((r) => ({
     kind: 'repo', label: r.name, target: `repo::${r.path}`,
   }));
-  const people: ChatLink[] = peers.filter((p) => !p.isSelf).map((p) => ({
+  const selfPeerId = LAB_SELF_PEER_ID ?? peers.find((p) => p.isSelf)?.id ?? 'me';
+  const people: ChatLink[] = peers.filter((p) => p.id !== selfPeerId).map((p) => ({
     kind: 'peer', label: p.name, target: `peer::${p.id}`,
   }));
   const sessionLinks: ChatLink[] = sessions.slice(0, 12).map((s) => ({
@@ -95,7 +101,7 @@ export default function ChatView({ embedded = false }: { embedded?: boolean }) {
   const drag = useGrip(CHAT_COMPOSER_DRAG) ?? null;
   const dragTap = useGrip(CHAT_COMPOSER_DRAG_TAP);
 
-  const selfPeerId = peers.find((p) => p.isSelf)?.id ?? 'me';
+  const selfPeerId = LAB_SELF_PEER_ID ?? peers.find((p) => p.isSelf)?.id ?? 'me';
   const nameOf = (id: string) => peers.find((p) => p.id === id)?.name ?? id;
 
   const openLink = (link: ChatLink) => {
@@ -129,16 +135,15 @@ export default function ChatView({ embedded = false }: { embedded?: boolean }) {
     }
   };
 
-  const send = () => {
-    if (!draft.trim() && pending.length === 0) return;
+  const send = (rawDraft = draft) => {
+    if (!rawDraft.trim() && pending.length === 0) return;
     const ts = Date.now();
-    const text = draft.trim();
+    const text = rawDraft.trim();
+    const links = pending;
+    draftTap?.set('');
+    pendingTap?.set([]);
     if (LAB_SERVICE_MODE) {
-      void postServiceChatMessage({ senderId: selfPeerId, text, links: pending })
-        .then(() => {
-          draftTap?.set('');
-          pendingTap?.set([]);
-        })
+      void postServiceChatMessage({ senderId: selfPeerId, text, links })
         .catch(() => undefined);
       return;
     }
@@ -147,11 +152,9 @@ export default function ChatView({ embedded = false }: { embedded?: boolean }) {
       senderId: selfPeerId,
       ts,
       text,
-      links: pending,
+      links,
     };
     messagesTap?.set([...messages, msg]);
-    draftTap?.set('');
-    pendingTap?.set([]);
   };
 
   const startResize = (e: { clientY: number }) => dragTap?.set({ startY: e.clientY, startH: composerH });
@@ -244,16 +247,23 @@ export default function ChatView({ embedded = false }: { embedded?: boolean }) {
           </div>
         )}
         <div className="composer-row">
-          <textarea
-            value={draft}
+          <GripTextarea
+            grip={CHAT_DRAFT}
+            tapGrip={CHAT_DRAFT_TAP}
             placeholder="Message… (Enter to send, Shift+Enter for newline; drop references above)"
             style={{ height: composerH }}
-            onChange={(e) => draftTap?.set(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                const target = e.currentTarget;
+                const text = target.value;
+                target.blur();
+                send(text);
+                globalThis.setTimeout(() => target.focus(), 0);
+              }
             }}
           />
-          <button className="primary" onClick={send}>Send</button>
+          <button className="primary" onClick={() => send()}>Send</button>
         </div>
       </div>
     </section>

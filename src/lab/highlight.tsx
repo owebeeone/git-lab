@@ -3,8 +3,10 @@ import type { ChatLink } from './types';
 import { dragProps } from './dnd';
 
 // Scroll a focused line into view when it mounts (ref callback, no effects).
-function scrollFocusIntoView(el: HTMLDivElement | null) {
-  if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+function scrollFocusIntoView(el: HTMLDivElement | null, lineNo: number, onVisible?: (lineNo: number) => void) {
+  if (!el) return;
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  onVisible?.(lineNo);
 }
 
 // Tiny dependency-free syntax highlighter for the mock. Approximate on purpose:
@@ -70,12 +72,15 @@ export function Highlighted({
   code,
   focusLine,
   makeLineLink,
+  onFocusLineVisible,
 }: {
   code: string;
   // 1-based line to scroll to and highlight (e.g. from a state link).
   focusLine?: number | null;
   // when provided, each line number becomes a draggable chat reference.
   makeLineLink?: (lineNo: number) => ChatLink;
+  // Called after the focused line has been scrolled into view.
+  onFocusLineVisible?: (lineNo: number) => void;
 }) {
   const lines = code.replace(/\n$/, '').split('\n');
 
@@ -89,7 +94,7 @@ export function Highlighted({
             <div
               className={`code-line${isFocus ? ' focus' : ''}`}
               key={isFocus ? `focus-${no}` : idx}
-              ref={isFocus ? scrollFocusIntoView : undefined}
+              ref={isFocus ? (el) => scrollFocusIntoView(el, no, onFocusLineVisible) : undefined}
             >
               <span
                 className={`code-gutter${makeLineLink ? ' line-handle' : ''}`}

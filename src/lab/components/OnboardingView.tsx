@@ -1,4 +1,4 @@
-import { useGrip } from '@owebeeone/grip-react';
+import { GripInput, useGrip } from '@owebeeone/grip-react';
 import {
   PEERS, PEERS_TAP, ONBOARDING_FORM, ONBOARDING_FORM_TAP,
   COLLAB_EDIT, COLLAB_EDIT_TAP, AVATAR_EDIT, AVATAR_EDIT_TAP,
@@ -12,6 +12,7 @@ import {
   getServicePeerHealth,
   peerIdForCollaborator,
   removeServiceCollaborator,
+  retryServicePeerBootstrap,
   upsertServiceCollaborator,
 } from '../serviceClient/collaborators';
 import type { PeerHealth } from '../serviceClient/protocol.ts';
@@ -53,9 +54,6 @@ export default function OnboardingView() {
   const selectedAvatar = avatarForPeer(avatarPeer, avatarOverrides);
   const healthDialog = useGrip(PEER_HEALTH_DIALOG) ?? null;
   const healthDialogTap = useGrip(PEER_HEALTH_DIALOG_TAP);
-
-  const updatePeer = (id: string, patch: Partial<Peer>) =>
-    peersTap?.set(peers.map((p) => (p.id === id ? { ...p, ...patch } : p)));
 
   const setPeerAvatar = (id: string, avatar: PeerAvatar | null) => {
     avatarOverridesTap?.set({ ...avatarOverrides, [id]: avatar });
@@ -150,16 +148,52 @@ export default function OnboardingView() {
     peersTap?.set(peers.map((p) => (p.id === id ? { ...p, os: r.os, shells: r.shells, online: r.online } : p)));
   };
 
+  const retryBootstrap = (id: string) => {
+    const target = peers.find((p) => p.id === id);
+    if (!target || !LAB_SERVICE_MODE) return;
+    healthDialogTap?.set({
+      peerId: id,
+      title: `${target.name} health`,
+      text: [
+        `peerId: ${id}`,
+        'status: starting',
+        'summary: Bootstrap retry requested',
+        `updatedAt: ${new Date().toISOString()}`,
+        '',
+        'checks:',
+        '- bootstrap pending Bootstrap retry requested',
+      ].join('\n'),
+    });
+    void retryServicePeerBootstrap(id)
+      .then((health) => {
+        healthDialogTap?.set({
+          peerId: id,
+          title: `${target.name} health`,
+          text: formatHealth(health),
+        });
+      })
+      .catch((error: unknown) => {
+        healthDialogTap?.set({
+          peerId: id,
+          title: `${target.name} health`,
+          text: error instanceof Error ? error.message : String(error),
+        });
+      });
+  };
+
   // Inline-editable cell: click to edit, commit on blur/Enter.
   const cell = (p: Peer, field: CollabEdit['field'], mono = false) => {
     const editing = edit?.peerId === p.id && edit?.field === field;
     if (editing) {
       return (
-        <input
+        <GripInput
+          grip={PEERS}
+          tapGrip={PEERS_TAP}
           autoFocus
           className={`cell-input${mono ? ' mono' : ''}`}
-          value={p[field]}
-          onChange={(e) => updatePeer(p.id, { [field]: e.target.value })}
+          format={(value) => value?.find((peer) => peer.id === p.id)?.[field] ?? p[field] ?? ''}
+          parse={(value) => peers.map((peer) => (peer.id === p.id ? { ...peer, [field]: value } : peer))}
+          warnOnMissingHandle={false}
           onBlur={() => editTap?.set(null)}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') editTap?.set(null); }}
         />
@@ -270,6 +304,9 @@ export default function OnboardingView() {
             </div>
             <div className="modal-foot">
               <button className="ghost" onClick={() => void navigator.clipboard?.writeText(healthDialog.text)}>Copy</button>
+              {LAB_SERVICE_MODE && (
+                <button className="ghost" onClick={() => retryBootstrap(healthDialog.peerId)}>Try again</button>
+              )}
               <button className="primary" onClick={() => healthDialogTap?.set(null)}>Done</button>
             </div>
           </div>
@@ -279,19 +316,29 @@ export default function OnboardingView() {
       <div className="add-peer">
         <h3>Add collaborator</h3>
         <div className="form-row">
-          <input placeholder="Name" value={form.name} onChange={(e) => setForm({ name: e.target.value })} />
-          <input
-            placeholder={`user@host:${DEFAULT_PORT}`}
-            value={form.ssh}
-            onChange={(e) => setForm({ ssh: e.target.value, conn: { status: 'idle' } })}
-            onBlur={() => connect(form.ssh)}
-            onKeyDown={(e) => { if (e.key === 'Enter') connect(form.ssh); }}
+          <GripInput
+            grip={ONBOARDING_FORM}
+            tapGrip={ONBOARDING_FORM_TAP}
+            placeholder="Name"
+            format={(v) => v?.name ?? ''}
+            parse={(name) => ({ ...form, name })}
           />
-          <input
+          <GripInput
+            grip={ONBOARDING_FORM}
+            tapGrip={ONBOARDING_FORM_TAP}
+            placeholder={`user@host:${DEFAULT_PORT}`}
+            format={(v) => v?.ssh ?? ''}
+            parse={(ssh) => ({ ...form, ssh, conn: { status: 'idle' as const } })}
+            onBlur={(e) => connect(e.currentTarget.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') connect(e.currentTarget.value); }}
+          />
+          <GripInput
+            grip={ONBOARDING_FORM}
+            tapGrip={ONBOARDING_FORM_TAP}
             className="loc-input"
             placeholder="remote workspace root (e.g. ~/work/project)"
-            value={form.location}
-            onChange={(e) => setForm({ location: e.target.value })}
+            format={(v) => v?.location ?? ''}
+            parse={(location) => ({ ...form, location })}
           />
           <button className="primary" onClick={add}>Add</button>
         </div>

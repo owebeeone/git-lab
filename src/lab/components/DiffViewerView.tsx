@@ -5,14 +5,27 @@ import {
   DIFF_LEFT, DIFF_LEFT_TAP,
   DIFF_RIGHT, DIFF_RIGHT_TAP,
   DIFF_WINDOW, DIFF_WINDOW_TAP,
+  DIFF_FILE_PICKER_OPEN, DIFF_FILE_PICKER_OPEN_TAP,
+  DIFF_FILE_PICKER_COLLAPSED, DIFF_FILE_PICKER_COLLAPSED_TAP,
   ACTIVE_FILE, ACTIVE_FILE_TAP,
-  FOCUS_LINE,
+  FOCUS_LINE, FOCUS_LINE_TAP,
+  FILE_IGNORE_ENABLED, FILE_IGNORE_PATTERNS,
   WORKSPACE_TREE,
+  WORKSPACE_REPOS,
 } from '../grips';
 import { DIFF_DIAGNOSTICS, DIFF_HUNKS, DIFF_STREAM_STATUS } from '../grips.service';
 import type { DiffEndpoint, FileRef, Peer } from '../types';
 import { dragProps, fileLink, diffLineLink } from '../dnd';
+import {
+  buildFileTree,
+  fileKey,
+  sortFileTreeNodes,
+  splitFileKey,
+  type FileTreeNode,
+} from '../fileTree';
+import { filterRepoStatuses, filterWorkspaceEntries } from '../ignoreFilter';
 import Avatar from './Avatar';
+import { Icon } from './icons';
 
 const DEFAULT_DIFF_WINDOW = { lineStart: 0, lineEnd: 400 };
 
@@ -21,10 +34,9 @@ function initDiffContext(ctx: GripContext, activeFile = '') {
   ctx.registerTap(createAtomValueTap(DIFF_WINDOW, { initial: DEFAULT_DIFF_WINDOW, handleGrip: DIFF_WINDOW_TAP }));
 }
 
-function splitKey(key: string): { repoPath: string; path: string } {
-  const idx = key.indexOf('::');
-  if (idx < 0) return { repoPath: '', path: key };
-  return { repoPath: key.slice(0, idx), path: key.slice(idx + 2) };
+function collectFiles(node: FileTreeNode): FileTreeNode[] {
+  if (node.kind === 'file') return [node];
+  return sortFileTreeNodes(node.children.values()).flatMap((child) => collectFiles(child));
 }
 
 function EndpointPicker({
@@ -58,15 +70,31 @@ export default function DiffViewerView() {
   const leftTap = useGrip(DIFF_LEFT_TAP);
   const right = useGrip(DIFF_RIGHT) ?? DIFF_RIGHT.defaultValue!;
   const rightTap = useGrip(DIFF_RIGHT_TAP);
-  const tree = useGrip(WORKSPACE_TREE) ?? [];
+  const rawTree = useGrip(WORKSPACE_TREE) ?? [];
+  const rawRepos = useGrip(WORKSPACE_REPOS) ?? [];
+  const ignoreEnabled = useGrip(FILE_IGNORE_ENABLED) ?? true;
+  const ignorePatterns = useGrip(FILE_IGNORE_PATTERNS) ?? [];
+  const tree = filterWorkspaceEntries(rawTree, ignorePatterns, ignoreEnabled);
+  const repos = filterRepoStatuses(rawRepos, ignorePatterns, ignoreEnabled);
+  const pickerOpen = useGrip(DIFF_FILE_PICKER_OPEN) ?? false;
+  const pickerOpenTap = useGrip(DIFF_FILE_PICKER_OPEN_TAP);
+  const collapsedList = useGrip(DIFF_FILE_PICKER_COLLAPSED) ?? [];
+  const collapsedTap = useGrip(DIFF_FILE_PICKER_COLLAPSED_TAP);
 
   const focusLine = useGrip(FOCUS_LINE) ?? null;
+  const focusLineTap = useGrip(FOCUS_LINE_TAP);
 
-  const fileOptions = tree
-    .filter((entry) => entry.kind === 'file')
-    .map((entry) => ({ key: `${entry.repoPath}::${entry.path}`, repoPath: entry.repoPath, path: entry.path }));
+  const fileTree = buildFileTree(tree, repos);
+  const collapsed = new Set(collapsedList);
+  const fileNodes = collectFiles(fileTree);
   const activeFile = selected ?? '';
-  const file = splitKey(activeFile);
+  const activeNode = fileNodes.find((node) => fileKey(node.repoPath, node.path!) === activeFile);
+  const activeLabel = activeNode
+    ? `${activeNode.repoPath || 'root'}/${activeNode.path}`
+    : activeFile
+      ? activeFile.replace('::', '/')
+      : 'Select a file';
+  const file = splitFileKey(activeFile);
   const ctx = useKeyedChildContext('diff:main', {
     init: (child) => initDiffContext(child, activeFile),
   });
@@ -77,26 +105,97 @@ export default function DiffViewerView() {
   const streamStatus = useGrip(DIFF_STREAM_STATUS, ctx) ?? { status: 'idle', error: null };
   const rows = hunks.flatMap((hunk) => hunk.lines);
   const leftPeer = peers.find((p) => p.id === left.peerId);
+  const togglePickerNode = (id: string) => {
+    collapsedTap?.set(
+      collapsed.has(id)
+        ? collapsedList.filter((x) => x !== id)
+        : [...collapsedList, id],
+    );
+  };
+  const selectFile = (key: string) => {
+    activeFileTap?.set(key);
+    selectTap?.set(key);
+    pickerOpenTap?.set(false);
+  };
+
+  const renderPickerNode = (node: FileTreeNode, depth: number, idPath: string) => {
+    const id = node.fullPath || idPath;
+    if (node.kind === 'file') {
+      const key = fileKey(node.repoPath, node.path!);
+      return (
+        <button
+          key={id}
+          className={`tree-row file status-${node.gitStatus}${activeFile === key ? ' active' : ''}`}
+          style={{ paddingLeft: 8 + depth * 14 }}
+          title={`${node.gitStatus} · ${node.repoPath || 'root'}/${node.path}`}
+          onClick={() => selectFile(key)}
+        >
+          <Icon name="file" size={14} />
+          <span className={`tree-status-dot ${node.gitStatus}`} />
+          <span>{node.name}</span>
+        </button>
+      );
+    }
+    const openByDefault = depth === 0 && node.name === 'root';
+    const isOpen = collapsed.has(id) ? !openByDefault : openByDefault;
+    return (
+      <div key={id}>
+        <button
+          className={`tree-row dir status-${node.gitStatus}`}
+          style={{ paddingLeft: 8 + depth * 14 }}
+          onClick={() => togglePickerNode(id)}
+          title={node.gitStatus}
+        >
+          <span className={`tree-caret${isOpen ? ' open' : ''}`}><Icon name="chevron" size={12} /></span>
+          <Icon name="folder" size={14} />
+          <span className={`tree-status-dot ${node.gitStatus}`} />
+          <span>{node.name}</span>
+        </button>
+        {isOpen && sortFileTreeNodes(node.children.values()).map((child) => renderPickerNode(child, depth + 1, `${idPath}/${child.name}`))}
+      </div>
+    );
+  };
 
   // Scroll the focused row into view when it mounts (ref callback, no effects).
   const scrollFocus = (el: HTMLDivElement | null) => {
-    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    focusLineTap?.set(null);
   };
 
   return (
     <section className="view">
       <div className="diff-controls">
-        <select
-          className="file-select"
-          value={activeFile}
-          onChange={(e) => {
-            activeFileTap?.set(e.target.value);
-            selectTap?.set(e.target.value);
-          }}
-        >
-          <option value="" disabled>Select a file</option>
-          {fileOptions.map((f) => <option key={f.key} value={f.key}>{f.repoPath}/{f.path}</option>)}
-        </select>
+        <div className="diff-file-picker">
+          <button
+            className={`file-picker-button status-${activeNode?.gitStatus ?? 'clean'}`}
+            onClick={() => pickerOpenTap?.set(!pickerOpen)}
+            title={activeFile ? activeLabel : `${fileNodes.length} files`}
+          >
+            <Icon name="file" size={14} />
+            <span className="file-picker-label">{activeLabel}</span>
+            <span className="file-picker-count">{fileNodes.length}</span>
+            <Icon name="chevron" size={12} />
+          </button>
+          {pickerOpen && (
+            <>
+              <button className="diff-picker-scrim" aria-label="Close file picker" onClick={() => pickerOpenTap?.set(false)} />
+              <div className="diff-file-popover">
+                <div className="diff-file-popover-head">
+                  <span>Files</span>
+                  <span>{fileNodes.length}</span>
+                </div>
+                <div className="diff-file-tree">
+                  {fileNodes.length === 0 ? (
+                    <div className="tree-loading muted">No files found.</div>
+                  ) : (
+                    renderPickerNode(fileTree, 0, fileTree.name)
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
         {/* Dragging a <select> is awkward, so this chip is the drag source. */}
         <span
           className="ref-chip"

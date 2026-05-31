@@ -9,12 +9,14 @@ from griplab_service.local_client import LocalClientServer
 from griplab_service.ssh_bootstrap import (
     ForwardPlan,
     allocate_local_port,
+    build_local_client_payload,
     build_start_command,
     build_tunnel_command,
     classify_shell_fingerprint,
     diagnose_peer,
     prepare_remote_client,
     parse_ssh_target,
+    remote_client_config,
     remote_client_config_path,
     remote_client_pid_file,
     remote_client_payload_dir,
@@ -81,6 +83,26 @@ def test_prepare_remote_client_reports_errors_in_error_field() -> None:
     assert "clientPayload" not in result
 
 
+def test_build_local_client_payload_excludes_runtime_caches(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "grip-lab"
+    for service in ("filedelta", "diffstream", "griplab_service"):
+        package = root / "services" / service
+        package.mkdir(parents=True)
+        (package / "pyproject.toml").write_text("[project]\nname = \"fixture\"\n", encoding="utf-8")
+        (package / "__pycache__").mkdir()
+        (package / "__pycache__" / "module.pyc").write_bytes(b"cache")
+    venv = root / "services" / "griplab_service" / ".venv"
+    venv.mkdir()
+    (venv / "installed.py").write_text("large local runtime", encoding="utf-8")
+    monkeypatch.setattr("griplab_service.ssh_bootstrap.local_griplab_root", lambda: root)
+
+    build_local_client_payload(tmp_path / "payload")
+
+    assert (tmp_path / "payload" / "services" / "griplab_service" / "pyproject.toml").exists()
+    assert not (tmp_path / "payload" / "services" / "griplab_service" / ".venv").exists()
+    assert not (tmp_path / "payload" / "services" / "filedelta" / "__pycache__").exists()
+
+
 def test_tunnel_command_has_local_and_remote_forwards() -> None:
     plan = ForwardPlan(
         peer_id="fixture",
@@ -125,6 +147,33 @@ def test_remote_config_defaults_under_workspace_location() -> None:
     assert remote_client_config_path(payload) == "workspace-root/.griplab/client.json"
     assert remote_client_payload_dir(payload) == "workspace-root/.griplab/client_payload"
     assert remote_log_dir(payload) == "workspace-root/.griplab/logs"
+
+
+def test_remote_config_normalizes_windows_location() -> None:
+    payload = {"location": r"C:\Users\adria\Documents\Projects\grip-dev"}
+
+    assert remote_config_dir(payload) == "C:/Users/adria/Documents/Projects/grip-dev/.griplab"
+    assert remote_client_config_path(payload) == "C:/Users/adria/Documents/Projects/grip-dev/.griplab/client.json"
+
+
+def test_remote_client_config_points_ui_at_payload_dist() -> None:
+    payload = {"peerId": "fixture", "location": "workspace-root"}
+    plan = ForwardPlan(
+        peer_id="fixture",
+        local_peer_port=42001,
+        remote_hub_port=43140,
+        remote_client_port=3141,
+        hub_host="127.0.0.1",
+        hub_port=3140,
+    )
+
+    config = remote_client_config(payload, plan)
+
+    assert config["ui"] == {
+        "dist": "workspace-root/.griplab/client_payload/dist",
+        "forwardedServiceUrl": "ws://127.0.0.1:3140/ws",
+        "localForwardPort": 42001,
+    }
 
 
 def test_remote_config_honors_explicit_config_dir() -> None:

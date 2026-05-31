@@ -188,6 +188,17 @@ def test_hub_peer_health_and_collaborator_mutation(tmp_path: Path) -> None:
                     await ws.send_json({
                         "messageId": "m000003",
                         "kind": "request",
+                        "method": "peer.bootstrap.retry",
+                        "payload": {"peerId": "alice"},
+                    })
+                    retry = await ws.receive_json(timeout=2)
+                    assert retry["kind"] == "response"
+                    assert retry["payload"]["peerId"] == "alice"
+                    assert retry["payload"]["health"]["status"] in {"starting", "error"}
+
+                    await ws.send_json({
+                        "messageId": "m000004",
+                        "kind": "request",
                         "method": "peer.collaborator.remove",
                         "payload": {"peerId": "alice"},
                     })
@@ -311,6 +322,41 @@ def test_hub_chat_rejects_malformed_links(tmp_path: Path) -> None:
                     assert rejected["error"]["code"] == "bad-chat-message"
         finally:
             server.stop()
+
+    asyncio.run(run())
+
+
+def test_hub_settings_get_and_update_persists_file_ignore(tmp_path: Path) -> None:
+    async def run() -> None:
+        config_path = write_hub_config(tmp_path)
+        config = load_config(config_path)
+        server = HubServer(config)
+        server.start()
+        try:
+            async with ClientSession() as session:
+                async with session.ws_connect(server.ws_url) as ws:
+                    await ws.send_json({
+                        "messageId": "m000001",
+                        "kind": "request",
+                        "method": "settings.get",
+                        "payload": {},
+                    })
+                    initial = await ws.receive_json(timeout=2)
+                    assert initial["payload"]["fileIgnore"]["enabled"] is True
+
+                    await ws.send_json({
+                        "messageId": "m000002",
+                        "kind": "request",
+                        "method": "settings.update",
+                        "payload": {"fileIgnore": {"enabled": True, "patterns": ["node_modules", "__pycache__"]}},
+                    })
+                    updated = await ws.receive_json(timeout=2)
+                    assert updated["payload"]["fileIgnore"]["patterns"] == ["node_modules", "__pycache__"]
+        finally:
+            server.stop()
+
+        stored = json.loads(config_path.read_text(encoding="utf-8"))
+        assert stored["fileIgnore"] == {"enabled": True, "patterns": ["node_modules", "__pycache__"]}
 
     asyncio.run(run())
 

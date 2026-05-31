@@ -206,6 +206,7 @@ export interface RepoRun {
 
 export interface CommandSession {
   id: string;
+  name?: string;
   peerId: string;
   argv: string[];
   startedAt: number;

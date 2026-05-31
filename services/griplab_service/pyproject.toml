@@ -16,6 +16,7 @@ dependencies = [
 [project.scripts]
 griplab = "griplab_service.cli:main"
 griplab-vm = "griplab_service.vm_manger.griplab_vm:main"
+griplab-terminal = "griplab_service.terminal_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

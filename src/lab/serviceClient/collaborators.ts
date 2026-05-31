@@ -31,6 +31,14 @@ export async function getServicePeerHealth(
   return parsePeerHealth(response.payload.health);
 }
 
+export async function retryServicePeerBootstrap(
+  peerId: string,
+  client: ServiceClient = defaultServiceClient,
+): Promise<PeerHealth> {
+  const response = await client.request('peer.bootstrap.retry', { peerId });
+  return parsePeerHealth(response.payload.health);
+}
+
 export function peerIdForCollaborator(name: string, sshAddress: string, location: string, peers: Peer[]): string {
   const seed = name.trim() || `${sshAddress}-${location}`;
   const base = seed.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'peer';

@@ -21,6 +21,8 @@ from typing import Any, Iterator
 
 PYTHON_LAUNCHER = "import base64,sys;exec(base64.b64decode(sys.argv[1]))"
 REMOTE_PYTHON_CANDIDATES = ("python", "python3", "py -3")
+REMOTE_PREPARE_TIMEOUT_SECONDS = 15
+REMOTE_PAYLOAD_COPY_TIMEOUT_SECONDS = 120
 
 
 @dataclass(frozen=True)
@@ -336,7 +338,8 @@ def prepare_remote_client(
     *,
     hub_host: str = "127.0.0.1",
     hub_port: int = 3140,
-    timeout: float = 15,
+    timeout: float = REMOTE_PREPARE_TIMEOUT_SECONDS,
+    copy_timeout: float = REMOTE_PAYLOAD_COPY_TIMEOUT_SECONDS,
 ) -> dict[str, object]:
     """Copy/update remote griplab config without starting the client process."""
 
@@ -379,20 +382,34 @@ def prepare_remote_client(
             payload_hash = build_local_client_payload(payload_root)
             payload_json = selected_client_payload(diagnostics, payload_hash)
             write_json(temp_dir / "client_payload.json", payload_json)
-            for filename in ("client.json", "forward.json", "client_payload.json"):
+            payload_is_current = remote_payload_matches(payload, python_command, payload_hash, timeout=timeout)
+            for filename in ("client.json", "forward.json"):
                 _run_scp(payload, temp_dir / filename, f"{target.destination()}:{remote_home}/{filename}", timeout=timeout)
-            _run_remote_python(
-                payload,
-                python_command,
-                REMOTE_REMOVE_PATHS_SCRIPT,
-                {"paths": [remote_client_payload_dir(payload)]},
-                timeout=timeout,
-            )
-            _run_scp_recursive(payload, payload_root, f"{target.destination()}:{remote_home}/", timeout=timeout)
+            if not payload_is_current:
+                _run_remote_python(
+                    payload,
+                    python_command,
+                    REMOTE_REMOVE_PATHS_SCRIPT,
+                    {"paths": [remote_client_payload_dir(payload)]},
+                    timeout=timeout,
+                )
+                _run_scp_recursive(
+                    payload,
+                    payload_root,
+                    f"{target.destination()}:{remote_home}/",
+                    timeout=copy_timeout,
+                )
+                _run_scp(
+                    payload,
+                    temp_dir / "client_payload.json",
+                    f"{target.destination()}:{remote_home}/client_payload.json",
+                    timeout=timeout,
+                )
         return RemotePrepareResult(True, peer_id, diagnostics, plan.to_json(), payload_json).to_json()
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         forward = plan.to_json() if "plan" in locals() else {}
-        return RemotePrepareResult(False, peer_id, {}, forward, error=str(exc)).to_json()
+        failed_diagnostics = diagnostics if "diagnostics" in locals() and isinstance(diagnostics, dict) else {}
+        return RemotePrepareResult(False, peer_id, failed_diagnostics, forward, error=str(exc)).to_json()
 
 
 def diagnose_peer(payload: dict[str, Any], *, timeout: float = 8) -> dict[str, object]:
@@ -662,6 +679,33 @@ print(json.dumps(result))
 """
 
 
+REMOTE_PAYLOAD_STATUS_SCRIPT = r"""
+import base64
+import json
+import sys
+from pathlib import Path
+
+payload = json.loads(base64.b64decode(sys.argv[2]).decode("utf-8"))
+manifest = Path(str(payload.get("manifest", "")))
+payload_dir = Path(str(payload.get("payloadDir", "")))
+result = {
+    "ok": True,
+    "manifestExists": manifest.exists(),
+    "payloadDirExists": payload_dir.is_dir(),
+    "payloadHash": "",
+}
+if manifest.exists():
+    try:
+        value = json.loads(manifest.read_text(encoding="utf-8"))
+        if isinstance(value, dict):
+            result["payloadHash"] = str(value.get("payloadHash", ""))
+    except Exception as exc:
+        result["ok"] = False
+        result["error"] = str(exc)
+print(json.dumps(result))
+"""
+
+
 REMOTE_CLIENT_START_SCRIPT = r"""
 import base64
 import json
@@ -813,6 +857,11 @@ def remote_client_config(payload: dict[str, Any], plan: ForwardPlan) -> dict[str
         "mode": "client",
         "listen": {"host": "127.0.0.1", "port": plan.remote_client_port},
         "hub": {"url": f"ws://127.0.0.1:{plan.remote_hub_port}/ws"},
+        "ui": {
+            "dist": f"{remote_client_payload_dir(payload).rstrip('/')}/dist",
+            "forwardedServiceUrl": f"ws://{plan.hub_host}:{plan.hub_port}/ws",
+            "localForwardPort": plan.local_peer_port,
+        },
         "workspace": {
             "workspaceId": str(payload.get("workspaceId", f"{plan.peer_id}-workspace")),
             "root": str(payload.get("location", ".")),
@@ -1096,6 +1145,34 @@ def remote_log_tails(payload: dict[str, Any], paths: dict[str, str], *, timeout:
         }
 
 
+def remote_payload_matches(
+    payload: dict[str, Any],
+    python_command: str,
+    payload_hash: str,
+    *,
+    timeout: float,
+) -> bool:
+    try:
+        status = _run_remote_python(
+            payload,
+            python_command,
+            REMOTE_PAYLOAD_STATUS_SCRIPT,
+            {
+                "manifest": f"{remote_config_dir(payload).rstrip('/')}/client_payload.json",
+                "payloadDir": remote_client_payload_dir(payload),
+            },
+            timeout=timeout,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError, subprocess.TimeoutExpired):
+        return False
+    return bool(
+        status.get("ok")
+        and status.get("manifestExists")
+        and status.get("payloadDirExists")
+        and status.get("payloadHash") == payload_hash
+    )
+
+
 def ssh_base_command(payload: dict[str, Any]) -> list[str]:
     target = parse_ssh_target(str(payload.get("sshAddress", "")))
     ssh = shutil.which("ssh")
@@ -1148,6 +1225,8 @@ def scp_base_command(payload: dict[str, Any]) -> list[str]:
         "PasswordAuthentication=no",
         "-o",
         "KbdInteractiveAuthentication=no",
+        "-o",
+        "ConnectTimeout=5",
         "-P",
         str(target.port),
     ]
@@ -1177,9 +1256,13 @@ def allocate_local_port() -> int:
 def remote_config_dir(payload: dict[str, Any]) -> str:
     configured = str(payload.get("remoteConfigDir", "")).strip()
     if configured:
-        return configured
-    location = str(payload.get("location", ".")).rstrip("/")
+        return normalize_remote_path(configured)
+    location = normalize_remote_path(str(payload.get("location", ".")))
     return f"{location}/.griplab" if location else ".griplab"
+
+
+def normalize_remote_path(value: str) -> str:
+    return value.replace("\\", "/").rstrip("/")
 
 
 def remote_log_dir(payload: dict[str, Any]) -> str:
@@ -1216,7 +1299,8 @@ def default_remote_client_command(config_path: str = ".griplab/client.json") -> 
 
 
 def build_local_client_payload(destination: Path) -> str:
-    services_root = local_griplab_root() / "services"
+    local_root = local_griplab_root()
+    services_root = local_root / "services"
     payload_services = destination / "services"
     payload_services.mkdir(parents=True, exist_ok=True)
     for name in ("filedelta", "diffstream", "griplab_service"):
@@ -1224,13 +1308,19 @@ def build_local_client_payload(destination: Path) -> str:
             services_root / name,
             payload_services / name,
             ignore=shutil.ignore_patterns(
+                ".venv",
+                ".mypy_cache",
                 ".pytest_cache",
+                ".ruff_cache",
                 "__pycache__",
                 "*.pyc",
                 "*.pyo",
                 "*.egg-info",
             ),
         )
+    dist_root = local_root / "dist"
+    if dist_root.exists():
+        shutil.copytree(dist_root, destination / "dist")
     return directory_hash(destination)
 
 
@@ -1325,29 +1415,53 @@ def _run_ssh(payload: dict[str, Any], remote_command: str, *, timeout: float) ->
 
 
 def _run_scp(payload: dict[str, Any], source: Path, destination: str, *, timeout: float) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        [*scp_base_command(payload), str(source), destination],
-        text=True,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [*scp_base_command(payload), str(source), destination],
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise subprocess.SubprocessError(
+            f"scp timed out after {timeout:g}s copying {source.name} to collaborator"
+        ) from exc
     if result.returncode != 0:
         raise subprocess.SubprocessError(result.stderr.strip() or result.stdout.strip() or f"scp exited {result.returncode}")
     return result
 
 
 def _run_scp_recursive(payload: dict[str, Any], source: Path, destination: str, *, timeout: float) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        [*scp_base_command(payload), "-r", str(source), destination],
-        text=True,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [*scp_base_command(payload), "-r", str(source), destination],
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        size = directory_size(source)
+        raise subprocess.SubprocessError(
+            f"scp timed out after {timeout:g}s copying client payload ({format_bytes(size)}) to collaborator"
+        ) from exc
     if result.returncode != 0:
         raise subprocess.SubprocessError(result.stderr.strip() or result.stdout.strip() or f"scp exited {result.returncode}")
     return result
+
+
+def directory_size(root: Path) -> int:
+    return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
+
+
+def format_bytes(value: int) -> str:
+    amount = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if amount < 1024 or unit == "GiB":
+            return f"{amount:.1f} {unit}" if unit != "B" else f"{int(amount)} B"
+        amount /= 1024
+    return f"{value} B"
 
 
 def redacted_payload(payload: dict[str, Any]) -> dict[str, object]:

@@ -1,6 +1,6 @@
 import { createAtomValueTap, useGrip, useKeyedChildContext, type GripContext } from '@owebeeone/grip-react';
 import {
-  SELECTED_PEER_ID, PEERS, FOCUS_LINE,
+  SELECTED_PEER_ID, PEERS, FOCUS_LINE, FOCUS_LINE_TAP,
   FILE_REF, FILE_REF_TAP, ACTIVE_FILE, ACTIVE_FILE_TAP, FILE_CONTENT, FILE_GIT_STATUS,
   FILE_WINDOW, FILE_WINDOW_TAP, FILE_STREAM_STATUS,
 } from '../grips';
@@ -37,6 +37,7 @@ function EditorColumn(props: {
   group: EditorGroup;
   peer?: Peer;
   focusLine: number | null;
+  onFocusLineVisible: () => void;
   isFocused: boolean;
   groupsCount: number;
   onFocusTab: (gid: string, key: string) => void;
@@ -124,6 +125,7 @@ function EditorColumn(props: {
             <Highlighted
               code={code}
               focusLine={isFocused ? focusLine : null}
+              onFocusLineVisible={props.onFocusLineVisible}
               makeLineLink={(n) => fileLineLink(info.repoPath, info.path, peer, n)}
             />
           </>
@@ -141,6 +143,7 @@ export default function FileViewerView() {
   const peers = useGrip(PEERS) ?? [];
   const peer = peers.find((p) => p.id === peerId);
   const focusLine = useGrip(FOCUS_LINE) ?? null;
+  const focusLineTap = useGrip(FOCUS_LINE_TAP);
 
   const focusedActive = groups.find((g) => g.id === activeGroup)?.active ?? null;
   const activeColumnCtx = useKeyedChildContext(`files:${activeGroup}`, {
@@ -206,6 +209,7 @@ export default function FileViewerView() {
                 group={g}
                 peer={peer}
                 focusLine={focusLine}
+                onFocusLineVisible={() => focusLineTap?.set(null)}
                 isFocused={g.id === activeGroup}
                 groupsCount={groups.length}
                 onFocusTab={focusTab}

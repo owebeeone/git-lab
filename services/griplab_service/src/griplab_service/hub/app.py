@@ -57,11 +57,13 @@ from griplab_service.protocol import (
     envelope_to_json,
 )
 from griplab_service.restart import schedule_process_restart
+from griplab_service.settings_store import SettingsStore
 from griplab_service.ssh_bootstrap import HubBootstrapWorker
 
 CONFIG_KEY = web.AppKey("config", ServiceConfig)
 REGISTRY_KEY = web.AppKey("registry", Any)
 CHAT_KEY = web.AppKey("chat", Any)
+SETTINGS_KEY = web.AppKey("settings", SettingsStore)
 
 
 class HubServer:
@@ -149,6 +151,7 @@ def create_app(config: ServiceConfig) -> web.Application:
     app[CONFIG_KEY] = config
     app[REGISTRY_KEY] = PeerRegistry(config)
     app[CHAT_KEY] = ChatStore(chat_store_root(config.path, config.workspace.root))
+    app[SETTINGS_KEY] = SettingsStore(config)
     app.on_cleanup.append(cleanup_app)
     app.router.add_get("/health", handle_health)
     app.router.add_get("/ws", handle_ws)
@@ -167,7 +170,13 @@ async def handle_health(request: web.Request) -> web.Response:
 async def handle_ws(request: web.Request) -> web.WebSocketResponse:
     ws = web.WebSocketResponse()
     await ws.prepare(request)
-    connection = HubConnection(request.app[CONFIG_KEY], request.app[REGISTRY_KEY], request.app[CHAT_KEY], ws)
+    connection = HubConnection(
+        request.app[CONFIG_KEY],
+        request.app[REGISTRY_KEY],
+        request.app[CHAT_KEY],
+        request.app[SETTINGS_KEY],
+        ws,
+    )
     try:
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
@@ -289,6 +298,22 @@ async def handle_protocol_message(connection: "HubConnection", envelope: Protoco
             payload={"removed": removed},
         ))
         return
+    if envelope.method == "peer.bootstrap.retry":
+        try:
+            payload = connection.registry.retry_bootstrap(envelope.payload)
+        except ValueError as exc:
+            await connection.send(ProtocolEnvelope.error_response(
+                message_id=envelope.message_id,
+                method=envelope.method,
+                error=ErrorInfo("bad-bootstrap-retry", str(exc)),
+            ))
+            return
+        await connection.send(ProtocolEnvelope.response(
+            message_id=envelope.message_id,
+            method=envelope.method,
+            payload=payload,
+        ))
+        return
     if envelope.method == "admin.restart":
         await connection.send(ProtocolEnvelope.response(
             message_id=envelope.message_id,
@@ -311,6 +336,20 @@ async def handle_protocol_message(connection: "HubConnection", envelope: Protoco
             message_id=envelope.message_id,
             method=envelope.method,
             payload={"cleared": True},
+        ))
+        return
+    if envelope.method == "settings.get":
+        await connection.send(ProtocolEnvelope.response(
+            message_id=envelope.message_id,
+            method=envelope.method,
+            payload=connection.settings.payload(),
+        ))
+        return
+    if envelope.method == "settings.update":
+        await connection.send(ProtocolEnvelope.response(
+            message_id=envelope.message_id,
+            method=envelope.method,
+            payload=connection.settings.update(envelope.payload),
         ))
         return
     if envelope.method == "chat.subscribe":
@@ -480,11 +519,13 @@ class HubConnection:
         config: ServiceConfig,
         registry: "PeerRegistry",
         chat_store: ChatStore,
+        settings: SettingsStore,
         ws: web.WebSocketResponse,
     ) -> None:
         self.config = config
         self.registry = registry
         self.chat_store = chat_store
+        self.settings = settings
         self.ws = ws
         self.peer_id: str | None = None
         self.presence_streams: dict[str, PresenceStream] = {}
@@ -891,6 +932,25 @@ class PeerRegistry:
         self.bootstrap_states.pop(peer_id, None)
         self.publish()
         return existed
+
+    def retry_bootstrap(self, payload: dict[str, Any]) -> dict[str, object]:
+        peer_id = str(payload.get("peerId", ""))
+        if not peer_id:
+            raise ValueError("peer.bootstrap.retry requires peerId")
+        collaborator = self.collaborators.get(peer_id)
+        if collaborator is None:
+            raise ValueError(f"collaborator is not configured: {peer_id}")
+        task = self.bootstrap_tasks.pop(peer_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        self.bootstrap_states.pop(peer_id, None)
+        self.reconcile_collaborator(peer_id)
+        peer = configured_presence(collaborator)
+        if peer_id in self.bootstrap_states:
+            health = self._bootstrap_health(peer_id, peer)
+        else:
+            health = health_for_presence(peer)
+        return {"ok": True, "peerId": peer_id, "health": health}
 
     def _remote_hub_port_for(self, peer_id: str) -> int:
         current = self.remote_hub_ports.get(peer_id)

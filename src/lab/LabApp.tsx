@@ -1,6 +1,13 @@
 import { useGrip } from '@owebeeone/grip-react';
 import type { MouseEvent } from 'react';
-import { CURRENT_VIEW, CURRENT_VIEW_TAP, THEME, UI_SCALE } from './grips';
+import {
+  CURRENT_VIEW, CURRENT_VIEW_TAP,
+  DIFF_LEFT, DIFF_LEFT_TAP,
+  DIFF_RIGHT, DIFF_RIGHT_TAP,
+  SELECTED_PEER_ID,
+  THEME,
+  UI_SCALE,
+} from './grips';
 import { SERVICE_CONNECTION } from './grips.service';
 import { LAB_SERVICE_MODE } from './dataMode';
 import type { ViewId } from './types';
@@ -35,6 +42,19 @@ export default function LabApp() {
   const theme = useGrip(THEME) ?? 'dark';
   const uiScale = useGrip(UI_SCALE) ?? 'standard';
   const service = useGrip(SERVICE_CONNECTION);
+  const selectedPeerId = useGrip(SELECTED_PEER_ID) ?? '';
+  const left = useGrip(DIFF_LEFT) ?? DIFF_LEFT.defaultValue!;
+  const leftTap = useGrip(DIFF_LEFT_TAP);
+  const right = useGrip(DIFF_RIGHT) ?? DIFF_RIGHT.defaultValue!;
+  const rightTap = useGrip(DIFF_RIGHT_TAP);
+
+  const setView = (id: ViewId) => {
+    if (id === 'diff' && view !== 'diff' && selectedPeerId) {
+      leftTap?.set({ ...left, peerId: selectedPeerId });
+      rightTap?.set({ ...right, peerId: selectedPeerId });
+    }
+    viewTap?.set(id);
+  };
 
   return (
     <div className="lab-root" data-theme={theme} data-ui-scale={uiScale}>
@@ -45,7 +65,7 @@ export default function LabApp() {
             <button
               key={t.id}
               className={`lab-tab${view === t.id ? ' active' : ''}`}
-              onClick={() => viewTap?.set(t.id)}
+              onClick={() => setView(t.id)}
               title={t.label}
             >
               <Icon name={t.icon} />

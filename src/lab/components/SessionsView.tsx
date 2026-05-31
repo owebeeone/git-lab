@@ -1,4 +1,4 @@
-import { useGrip } from '@owebeeone/grip-react';
+import { GripInput, GripTextarea, useGrip } from '@owebeeone/grip-react';
 import { PureComponent } from 'react';
 import {
   SESSIONS, SESSIONS_TAP,
@@ -138,7 +138,6 @@ export default function SessionsView() {
   const selectedTarget = useGrip(SELECTED_TARGET) ?? null;
   const selectedTargetTap = useGrip(SELECTED_TARGET_TAP);
   const search = useGrip(SESSION_SEARCH) ?? '';
-  const searchTap = useGrip(SESSION_SEARCH_TAP);
   const filters = useGrip(SESSION_FILTERS) ?? [];
   const filtersTap = useGrip(SESSION_FILTERS_TAP);
   const toggleFilter = (mod: SessionFilterMod) =>
@@ -341,11 +340,11 @@ export default function SessionsView() {
   return (
     <section className="view sessions-view">
       <div className="sessions-toolbar">
-        <input
+        <GripInput
+          grip={SESSION_SEARCH}
+          tapGrip={SESSION_SEARCH_TAP}
           className="session-search"
           placeholder="Search commands + output…"
-          value={search}
-          onChange={(e) => searchTap?.set(e.target.value)}
         />
         <div className="filter-mods">
           {FILTERS.map((f) => (
@@ -410,11 +409,11 @@ export default function SessionsView() {
                 <div className="dialog-right">
                   <div className="field command-field">
                     <span className="field-label">Command</span>
-                    <textarea
+                    <GripTextarea
+                      grip={SESSION_DRAFT}
+                      tapGrip={SESSION_DRAFT_TAP}
                       className="command-area"
                       placeholder="uv run pytest -q"
-                      value={draft}
-                      onChange={(e) => draftTap?.set(e.target.value)}
                     />
                   </div>
                   {argv.length > 0 && (
@@ -446,7 +445,7 @@ export default function SessionsView() {
                   onClick={() => { selectedTap?.set(s.id); selectedTargetTap?.set(s.targets[0].repoPath); }}
                 >
                   <span className={`session-dot ${st}`} />
-                  <span className="session-cmdtext">{s.interactive ? 'terminal' : s.argv.join(' ')}</span>
+                  <span className="session-cmdtext">{s.name ?? (s.interactive ? 'terminal' : s.argv.join(' '))}</span>
                   <span className="session-sub">
                     <Avatar peer={peers.find((p) => p.id === s.peerId)} size={13} /> {nameOf(s.peerId)} · {fmtTime(s.startedAt)}
                     {s.targets.length > 1 ? ` · ${s.targets.length} repos` : ` · ${repoLabel(s.targets[0].repoPath)}`}
@@ -481,7 +480,7 @@ export default function SessionsView() {
           {current && activeTarget ? (
             <>
               <div className="session-head">
-                <div className="session-argv">{current.interactive ? `terminal · ${current.argv.join(' ')}` : current.argv.join(' ')}</div>
+                <div className="session-argv">{current.name ?? (current.interactive ? `terminal · ${current.argv.join(' ')}` : current.argv.join(' '))}</div>
                 <div className="session-meta"><Avatar peer={peers.find((p) => p.id === current.peerId)} size={16} /> {nameOf(current.peerId)} · {fmtTime(current.startedAt)}</div>
                 <span className="spacer" />
                 {!current.interactive && (
